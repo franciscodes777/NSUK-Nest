@@ -1,4 +1,3 @@
-
 import "server-only";
 
 import {
@@ -33,6 +32,7 @@ export type PaylukEscrow = {
     status?: string;
     reference?: string;
   } | null;
+  [key: string]: unknown;
 };
 
 export type PaylukCustomer = {
@@ -76,6 +76,68 @@ export type EnsurePaylukCustomerInput = {
   permissions: PaylukCustomerPermissions;
 };
 
+/* -------------------------------------------------------
+   PAYLUK DISPUTE TYPES
+------------------------------------------------------- */
+
+export type PaylukDisputeEntry = {
+  name?: string;
+  profile?: string;
+  message?: string;
+  proofUrl?: string;
+  type?: string;
+  createdAt?: string | number | null;
+};
+
+export type PaylukDisputeRecord = PaylukEscrow & {
+  dispute?: PaylukDisputeEntry[];
+  description?: string;
+  purpose?: string;
+  whoPays?: string;
+  fee?: number;
+  imageUrl?: string;
+  maxDelivery?: number;
+  deliveryTimeline?: unknown;
+  totalQuantity?: number;
+  settlementType?: string;
+  milestones?: unknown[];
+};
+
+export type PaylukDisputeListResponse = {
+  data?: PaylukDisputeRecord[];
+  pagination?: {
+    count?: number;
+    pages?: number;
+    total?: number;
+    totalPages?: number;
+    isLastPage?: boolean;
+    nextPage?: number | null;
+    previousPage?: number | null;
+  };
+};
+
+export type PaylukDisputeResolutionStatus =
+  | "COMPLETED"
+  | "REFUNDED"
+  | "SPLIT";
+
+export type ResolvePaylukDisputeInput = {
+  resolution: string;
+  status: PaylukDisputeResolutionStatus;
+  sellerAmount?: number;
+  buyerAmount?: number;
+  additionalFeeRefundable?: boolean;
+  file?: File | Blob;
+};
+
+export type PaylukDisputeResolutionResponse = PaylukEscrow & {
+  dispute?: PaylukDisputeEntry[];
+};
+
+/* -------------------------------------------------------
+   PAYLUK ERRORS
+------------------------------------------------------- */
+
 export class PaylukApiError extends Error {
   statusCode: number;
   endpoint: string;
@@ -101,6 +163,10 @@ export class PaylukApiError extends Error {
     this.errorCode = errorCode;
   }
 }
+
+/* -------------------------------------------------------
+   PAYLUK CONFIGURATION
+------------------------------------------------------- */
 
 export function getPaylukConfig() {
   const secretKey = process.env.PAYLUK_SECRET_KEY?.trim();
@@ -153,12 +219,10 @@ export function getPaylukConfig() {
   };
 }
 
-/**
- * Extract safe diagnostic fields from a Payluk response.
- *
- * Never log request headers, authorization credentials,
- * customer details, payment tokens, or the complete response.
- */
+/* -------------------------------------------------------
+   SAFE ERROR HANDLING
+------------------------------------------------------- */
+
 function getSafeErrorDetails(body: unknown): {
   message?: string;
   code?: string;
@@ -204,11 +268,10 @@ function getSafeErrorDetails(body: unknown): {
   };
 }
 
-/**
- * Make an authenticated request to Payluk.
- *
- * Logs safe diagnostic details when Payluk rejects a request.
- */
+/* -------------------------------------------------------
+   PAYLUK REQUEST HELPER
+------------------------------------------------------- */
+
 export async function paylukRequest<T>(
   path: string,
   init: RequestInit = {}
@@ -217,8 +280,6 @@ export async function paylukRequest<T>(
     getPaylukConfig();
 
   const method = (init.method || "GET").toUpperCase();
-
-  // Only log the path, never the authorization headers or request body.
   const endpoint = path.split("?")[0];
 
   const headers = new Headers(init.headers);
@@ -323,9 +384,10 @@ export async function paylukRequest<T>(
   return body.data as T;
 }
 
-/**
- * Find a Payluk customer by email.
- */
+/* -------------------------------------------------------
+   CUSTOMER MANAGEMENT
+------------------------------------------------------- */
+
 export async function findPaylukCustomerByEmail(
   email: string
 ): Promise<PaylukCustomer | null> {
@@ -371,13 +433,6 @@ export async function findPaylukCustomerByEmail(
   }
 }
 
-/**
- * Create a Payluk customer.
- *
- * countryId is intentionally omitted because Payluk expects
- * its own country document ID, not an ISO code such as "NG".
- * The field is optional in the customer-creation documentation.
- */
 export async function createPaylukCustomer(input: {
   email: string;
   name: string;
@@ -446,9 +501,6 @@ export async function createPaylukCustomer(input: {
   };
 }
 
-/**
- * Configure a customer's buying and selling permissions.
- */
 export async function setPaylukCustomerPermissions(
   customerId: string,
   permissions: PaylukCustomerPermissions
@@ -479,11 +531,6 @@ export async function setPaylukCustomerPermissions(
   return result || null;
 }
 
-/**
- * Reuse an existing Payluk customer or create one.
- *
- * Existing customer IDs are also checked for the required permissions.
- */
 export async function ensurePaylukCustomer(
   input: EnsurePaylukCustomerInput
 ): Promise<string> {
@@ -542,6 +589,10 @@ export async function ensurePaylukCustomer(
   return customerId;
 }
 
+/* -------------------------------------------------------
+   ADMIN DISPUTE MANAGEMENT
+------------------------------------------------------- */
+
 /**
  * Fetch the current escrow state directly from Payluk.
  */
@@ -555,10 +606,7 @@ export async function verifyPaylukEscrow(
 
 /**
  * Buyer confirms they are satisfied. Payluk releases the held
- * funds to the seller and closes the escrow (status COMPLETED).
- *
- * Only allowed while the escrow is OPENED. Requires a merchant
- * super-admin secret key.
+ * funds to the seller and closes the escrow.
  */
 export async function confirmPaylukEscrow(
   escrowId: string,
@@ -577,7 +625,7 @@ export async function confirmPaylukEscrow(
 
 /**
  * Buyer opens a dispute. Funds stay frozen until the merchant
- * (NSUK Nest admin) resolves it.
+ * resolves it.
  */
 export async function submitPaylukDispute(
   paymentToken: string,
@@ -600,28 +648,281 @@ export async function submitPaylukDispute(
 }
 
 /**
- * Merchant resolves a dispute.
+ * Retrieve disputes across the merchant account.
  *
- * COMPLETED releases the funds to the seller.
- * REFUNDED returns the funds to the buyer.
+ * Diagnostic logging records only response structure and
+ * pagination metadata, not customer or payment information.
+ */
+export async function listPaylukDisputes(
+  page = 1,
+  limit = 10
+): Promise<PaylukDisputeListResponse> {
+  if (!Number.isInteger(page) || page < 1) {
+    throw new Error("Dispute page must be a positive integer.");
+  }
+
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 20
+  ) {
+    throw new Error(
+      "Dispute limit must be between 1 and 20."
+    );
+  }
+
+  const query = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+  });
+
+  const result = await paylukRequest<PaylukDisputeListResponse>(
+    `/v1/escrow/all-dispute?${query.toString()}`
+  );
+
+  const resultObject =
+    result && typeof result === "object"
+      ? (result as unknown as Record<string, unknown>)
+      : null;
+
+  const records = Array.isArray(result?.data)
+    ? result.data
+    : [];
+
+  const firstRecord = records[0] as
+    | Record<string, unknown>
+    | undefined;
+
+  const dispute = firstRecord?.dispute;
+
+  let disputeShape = "missing";
+  let disputeKeys: string[] = [];
+  let evidenceEntryKeys: string[] = [];
+
+  if (Array.isArray(dispute)) {
+    disputeShape = "array";
+
+    const firstEntry = dispute[0];
+
+    if (
+      firstEntry &&
+      typeof firstEntry === "object"
+    ) {
+      evidenceEntryKeys = Object.keys(firstEntry);
+    }
+  } else if (
+    dispute &&
+    typeof dispute === "object"
+  ) {
+    disputeShape = "object";
+
+    disputeKeys = Object.keys(dispute);
+
+    const firstValue = Object.values(dispute)[0];
+
+    if (
+      firstValue &&
+      typeof firstValue === "object"
+    ) {
+      evidenceEntryKeys = Object.keys(firstValue);
+    }
+  } else if (dispute === null) {
+    disputeShape = "null";
+  }
+
+  const participantKeys = [
+    "buyer",
+    "seller",
+    "admin",
+  ].filter(
+    (key) =>
+      firstRecord?.[key] !== null &&
+      typeof firstRecord?.[key] === "object"
+  );
+
+  const candidateArrayCounts = resultObject
+    ? Object.fromEntries(
+        ["data", "disputes", "items", "records", "results"].map(
+          (key) => [
+            key,
+            Array.isArray(resultObject[key])
+              ? (resultObject[key] as unknown[]).length
+              : null,
+          ]
+        )
+      )
+    : {};
+
+  const pagination = result?.pagination;
+
+  console.info("[Payluk] Dispute response structure", {
+    page,
+    limit,
+
+    resultShape: Array.isArray(result)
+      ? "array"
+      : resultObject
+        ? "object"
+        : typeof result,
+
+    resultKeys: resultObject
+      ? Object.keys(resultObject)
+      : [],
+
+    dataShape: Array.isArray(resultObject?.data)
+      ? "array"
+      : resultObject?.data === null
+        ? "null"
+        : typeof resultObject?.data,
+
+    dataKeys:
+      resultObject?.data &&
+      typeof resultObject.data === "object" &&
+      !Array.isArray(resultObject.data)
+        ? Object.keys(
+            resultObject.data as Record<string, unknown>
+          )
+        : [],
+
+    candidateArrayCounts,
+    recordCount: records.length,
+
+    pagination: pagination
+      ? {
+          count: pagination.count ?? null,
+          pages: pagination.pages ?? null,
+          total: pagination.total ?? null,
+          totalPages: pagination.totalPages ?? null,
+          isLastPage: pagination.isLastPage ?? null,
+          nextPage: pagination.nextPage ?? null,
+          previousPage: pagination.previousPage ?? null,
+        }
+      : null,
+
+    firstRecordKeys: firstRecord
+      ? Object.keys(firstRecord)
+      : [],
+
+    disputeShape,
+    disputeKeys,
+    evidenceEntryKeys,
+    topLevelParticipantKeys: participantKeys,
+  });
+
+  return result;
+}
+
+/**
+ * Resolve a Payluk dispute.
+ *
+ * COMPLETED: releases funds to the seller.
+ * REFUNDED: returns funds to the buyer.
+ * SPLIT: divides the remaining escrow balance.
+ *
+ * The caller must verify the current Payluk escrow status
+ * and remaining held balance before calling this.
  */
 export async function resolvePaylukDispute(
   escrowId: string,
-  outcome: "COMPLETED" | "REFUNDED",
-  resolution: string
-): Promise<PaylukEscrow> {
-  const form = new FormData();
-  form.append("status", outcome);
-  form.append("resolution", resolution);
+  input: ResolvePaylukDisputeInput
+): Promise<PaylukDisputeResolutionResponse> {
+  const normalizedEscrowId = escrowId.trim();
+  const resolution = input.resolution.trim();
 
-  return paylukRequest<PaylukEscrow>(
-    `/v1/escrow/dispute/resolve/${encodeURIComponent(escrowId)}`,
+  if (!normalizedEscrowId) {
+    throw new Error(
+      "A Payluk escrow ID is required to resolve a dispute."
+    );
+  }
+
+  if (!resolution) {
+    throw new Error(
+      "A resolution explanation is required."
+    );
+  }
+
+  if (
+    !["COMPLETED", "REFUNDED", "SPLIT"].includes(
+      input.status
+    )
+  ) {
+    throw new Error(
+      "Invalid Payluk dispute resolution status."
+    );
+  }
+
+  if (input.status === "SPLIT") {
+    const { sellerAmount, buyerAmount } = input;
+
+    if (
+      typeof sellerAmount !== "number" ||
+      typeof buyerAmount !== "number" ||
+      !Number.isFinite(sellerAmount) ||
+      !Number.isFinite(buyerAmount) ||
+      sellerAmount < 0 ||
+      buyerAmount < 0
+    ) {
+      throw new Error(
+        "Valid seller and buyer amounts are required for a split resolution."
+      );
+    }
+
+    const hasMoreThanTwoDecimals = (amount: number) =>
+      Math.abs(amount * 100 - Math.round(amount * 100)) >
+      0.000001;
+
+    if (
+      hasMoreThanTwoDecimals(sellerAmount) ||
+      hasMoreThanTwoDecimals(buyerAmount)
+    ) {
+      throw new Error(
+        "Split amounts cannot contain more than two decimal places."
+      );
+    }
+  }
+
+  const formData = new FormData();
+
+  formData.append("resolution", resolution);
+  formData.append("status", input.status);
+
+  if (input.status === "SPLIT") {
+    formData.append(
+      "sellerAmount",
+      String(input.sellerAmount)
+    );
+
+    formData.append(
+      "buyerAmount",
+      String(input.buyerAmount)
+    );
+  }
+
+  if (input.additionalFeeRefundable !== undefined) {
+    formData.append(
+      "additionalFeeRefundable",
+      String(input.additionalFeeRefundable)
+    );
+  }
+
+  if (input.file) {
+    formData.append("file", input.file);
+  }
+
+  return paylukRequest<PaylukDisputeResolutionResponse>(
+    `/v1/escrow/dispute/resolve/${encodeURIComponent(
+      normalizedEscrowId
+    )}`,
     {
       method: "POST",
-      body: form,
+      body: formData,
     }
   );
 }
+
+/* -------------------------------------------------------
+   BOOKING STATUS SYNCHRONIZATION
+------------------------------------------------------- */
 
 function getDefaultInspectionDays(): number {
   const days = Number(
@@ -633,28 +934,38 @@ function getDefaultInspectionDays(): number {
     : 7;
 }
 
+type BookingSyncResult = {
+  status: string;
+  paymentStatus: string;
+  contactUnlocked: boolean;
+  escrowStatus?: string;
+  ignored?: boolean;
+};
+
 /**
  * Synchronize a booking with Payluk's server-side escrow status.
  *
  * A browser checkout callback alone must never unlock agent contact.
  * Only a recognized funded escrow status unlocks contact.
  *
- * When the escrow is first seen as funded, the booking records
- * when the payment was received and when the held funds will be
- * released automatically if the student does not respond.
- * Those dates are only set once, so repeated syncs never extend
- * the hold.
+ * Older Payluk statuses cannot overwrite newer booking statuses.
+ *
+ * The payment date and release deadline are recorded only once.
  */
 export async function syncBookingFromEscrow(
   bookingRef: DocumentReference,
   escrow: PaylukEscrow
-) {
-  const paylukStatus = (escrow.status || "").toUpperCase();
-  const paylukState = (escrow.state || "").toUpperCase();
-  const escrowStatus = getEscrowStatusFromPayluk(paylukStatus);
+): Promise<BookingSyncResult> {
+  const paylukStatus = (escrow.status || "")
+    .trim()
+    .toUpperCase();
 
-  const existingSnapshot = await bookingRef.get();
-  const existing = existingSnapshot.data() || {};
+  const paylukState = (escrow.state || "")
+    .trim()
+    .toUpperCase();
+
+  const escrowStatus =
+    getEscrowStatusFromPayluk(paylukStatus);
 
   const common = {
     paylukStatus: paylukStatus || "UNKNOWN",
@@ -664,117 +975,291 @@ export async function syncBookingFromEscrow(
     updatedAt: FieldValue.serverTimestamp(),
   };
 
-  /*
-   * Record the payment time and release deadline the first
-   * time Payluk reports the escrow as funded.
-   */
-  const fundingFields: Record<string, unknown> = {};
+  const statusPriority: Record<string, number> = {
+    PENDING: 0,
+    ONGOING: 1,
+    CLAIMED: 2,
+    DISPUTED: 3,
+    INVESTIGATING: 3,
+    COMPLETED: 4,
+    REFUNDED: 4,
+    SPLIT: 4,
+  };
 
-  if (escrowStatus !== "awaiting_payment" && !existing.paidAt) {
-    const paidAt = toDate(escrow.paidAt) || new Date();
-    fundingFields.paidAt = Timestamp.fromDate(paidAt);
-  }
+  return bookingRef.firestore.runTransaction(
+    async (transaction): Promise<BookingSyncResult> => {
+      const snapshot = await transaction.get(bookingRef);
 
-  if (
-    escrowStatus !== "awaiting_payment" &&
-    !existing.releaseDueAt
-  ) {
-    const paidAt =
-      toDate(existing.paidAt) ||
-      toDate(escrow.paidAt) ||
-      new Date();
+      if (!snapshot.exists) {
+        throw new Error(
+          "Cannot synchronize Payluk status: booking does not exist."
+        );
+      }
 
-    const days =
-      Number(existing.inspectionPeriodDays) ||
-      getDefaultInspectionDays();
+      const current = snapshot.data() || {};
 
-    fundingFields.releaseDueAt = Timestamp.fromMillis(
-      paidAt.getTime() + days * 24 * 60 * 60 * 1000
-    );
-  }
+      const currentPaylukStatus = String(
+        current.paylukStatus || ""
+      )
+        .trim()
+        .toUpperCase();
 
-  let fields: Record<string, unknown>;
+      const incomingPriority =
+        statusPriority[paylukStatus];
 
-  switch (escrowStatus) {
-    case "refunded":
-      fields = {
-        status: "refunded",
-        paymentStatus: "refunded",
-        contactUnlocked: false,
-        ...(existing.refundedAt
-          ? {}
-          : { refundedAt: FieldValue.serverTimestamp() }),
-      };
-      break;
+      const currentPriority =
+        statusPriority[currentPaylukStatus];
 
-    case "split":
-      fields = {
-        status: "resolved",
-        paymentStatus: "partially_refunded",
-        contactUnlocked: false,
-        ...(existing.resolvedAt
-          ? {}
-          : { resolvedAt: FieldValue.serverTimestamp() }),
-      };
-      break;
+      if (incomingPriority === undefined) {
+        transaction.update(bookingRef, {
+          ...common,
+          paylukUnknownStatus: paylukStatus || "UNKNOWN",
+        });
 
-    case "disputed":
-      fields = {
-        status: "disputed",
-        paymentStatus: "paid",
-        inspectionStatus: "disputed",
-        contactUnlocked: false,
-      };
-      break;
+        return {
+          status: String(current.status || "unknown"),
+          paymentStatus: String(
+            current.paymentStatus || "unknown"
+          ),
+          contactUnlocked: current.contactUnlocked === true,
+          escrowStatus: String(
+            current.escrowStatus || "unknown"
+          ),
+          ignored: true,
+        };
+      }
 
-    case "released":
-      fields = {
-        status: "completed",
-        paymentStatus: "released",
-        contactUnlocked: true,
-        ...(existing.releasedAt
-          ? {}
-          : { releasedAt: FieldValue.serverTimestamp() }),
-        ...(existing.releasedBy
-          ? {}
-          : {
-              releasedBy:
-                paylukStatus === "CLAIMED"
-                  ? "agent_claim"
-                  : "payluk",
-            }),
-        ...(existing.completedAt
-          ? {}
-          : { completedAt: FieldValue.serverTimestamp() }),
-      };
-      break;
+      if (
+        currentPriority !== undefined &&
+        incomingPriority < currentPriority
+      ) {
+        transaction.update(bookingRef, common);
 
-    case "held":
-      fields = {
-        status: "inspection_pending",
-        paymentStatus: "paid",
-        contactUnlocked: true,
-      };
-      break;
+        return {
+          status: String(current.status || "unknown"),
+          paymentStatus: String(
+            current.paymentStatus || "unknown"
+          ),
+          contactUnlocked: current.contactUnlocked === true,
+          escrowStatus: String(
+            current.escrowStatus || "unknown"
+          ),
+          ignored: true,
+        };
+      }
 
-    default:
-      fields = {
+      if (
+        ["COMPLETED", "REFUNDED", "SPLIT"].includes(
+          currentPaylukStatus
+        ) &&
+        paylukStatus !== currentPaylukStatus
+      ) {
+        transaction.update(bookingRef, common);
+
+        return {
+          status: String(current.status || "unknown"),
+          paymentStatus: String(
+            current.paymentStatus || "unknown"
+          ),
+          contactUnlocked: current.contactUnlocked === true,
+          escrowStatus: String(
+            current.escrowStatus || "unknown"
+          ),
+          ignored: true,
+        };
+      }
+
+      /*
+       * Record the payment time and release deadline only
+       * the first time Payluk reports a funded escrow.
+       */
+      const fundingFields: Record<string, unknown> = {};
+
+      const isFunded =
+        escrowStatus !== "awaiting_payment";
+
+      const existingPaidAt = toDate(current.paidAt);
+      const paylukPaidAt = toDate(escrow.paidAt);
+
+      if (isFunded && !existingPaidAt) {
+        const paidAt = paylukPaidAt || new Date();
+
+        fundingFields.paidAt = Timestamp.fromDate(paidAt);
+      }
+
+      if (isFunded && !current.releaseDueAt) {
+        const paidAt =
+          existingPaidAt ||
+          paylukPaidAt ||
+          new Date();
+
+        const configuredDays =
+          Number(current.inspectionPeriodDays);
+
+        const days =
+          Number.isInteger(configuredDays) &&
+          configuredDays >= 1 &&
+          configuredDays <= 365
+            ? configuredDays
+            : getDefaultInspectionDays();
+
+        fundingFields.releaseDueAt = Timestamp.fromMillis(
+          paidAt.getTime() +
+            days * 24 * 60 * 60 * 1000
+        );
+      }
+
+      if (paylukStatus === "REFUNDED") {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "refunded",
+          bookingStatus: "refunded",
+          paymentStatus: "refunded",
+          inspectionStatus: "refunded",
+          contactUnlocked: false,
+          refundedAt:
+            current.refundedAt ||
+            FieldValue.serverTimestamp(),
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "refunded",
+          paymentStatus: "refunded",
+          contactUnlocked: false,
+          escrowStatus,
+        };
+      }
+
+      if (paylukStatus === "SPLIT") {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "resolved",
+          paymentStatus: "partially_refunded",
+          contactUnlocked: false,
+          resolvedAt:
+            current.resolvedAt ||
+            FieldValue.serverTimestamp(),
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "resolved",
+          paymentStatus: "partially_refunded",
+          contactUnlocked: false,
+          escrowStatus,
+        };
+      }
+
+      if (
+        paylukStatus === "DISPUTED" ||
+        paylukStatus === "INVESTIGATING"
+      ) {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "disputed",
+          paymentStatus: "paid",
+          inspectionStatus: "disputed",
+          contactUnlocked: false,
+          disputedAt:
+            current.disputedAt ||
+            FieldValue.serverTimestamp(),
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "disputed",
+          paymentStatus: "paid",
+          contactUnlocked: false,
+          escrowStatus,
+        };
+      }
+
+      if (paylukStatus === "COMPLETED") {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "completed",
+          bookingStatus: "completed",
+          paymentStatus: "released",
+          inspectionStatus: "completed",
+          contactUnlocked: true,
+          releasedAt:
+            current.releasedAt ||
+            FieldValue.serverTimestamp(),
+          releasedBy:
+            current.releasedBy ||
+            "payluk",
+          completedAt:
+            current.completedAt ||
+            FieldValue.serverTimestamp(),
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "completed",
+          paymentStatus: "released",
+          contactUnlocked: true,
+          escrowStatus,
+        };
+      }
+
+      if (paylukStatus === "CLAIMED") {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "release_requested",
+          paymentStatus: "paid",
+          contactUnlocked: true,
+          claimedAt:
+            current.claimedAt ||
+            FieldValue.serverTimestamp(),
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "release_requested",
+          paymentStatus: "paid",
+          contactUnlocked: true,
+          escrowStatus,
+        };
+      }
+
+      if (paylukStatus === "ONGOING") {
+        transaction.update(bookingRef, {
+          ...common,
+          ...fundingFields,
+          status: "inspection_pending",
+          paymentStatus: "paid",
+          contactUnlocked: true,
+          paylukUnknownStatus: FieldValue.delete(),
+        });
+
+        return {
+          status: "inspection_pending",
+          paymentStatus: "paid",
+          contactUnlocked: true,
+          escrowStatus,
+        };
+      }
+
+      transaction.update(bookingRef, {
+        ...common,
         status: "pending_payment",
         paymentStatus: "pending",
         contactUnlocked: false,
+        paylukUnknownStatus: FieldValue.delete(),
+      });
+
+      return {
+        status: "pending_payment",
+        paymentStatus: "pending",
+        contactUnlocked: false,
+        escrowStatus,
       };
-  }
-
-  await bookingRef.update({
-    ...common,
-    ...fundingFields,
-    ...fields,
-  });
-
-  return {
-    status: fields.status as string,
-    paymentStatus: fields.paymentStatus as string,
-    escrowStatus,
-    contactUnlocked: fields.contactUnlocked as boolean,
-  };
+    }
+  );
 }

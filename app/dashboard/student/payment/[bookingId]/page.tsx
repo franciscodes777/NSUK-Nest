@@ -4,6 +4,7 @@ import { auth } from "@/auth";
 import { adminDb } from "@/lib/firebaseAdmin";
 import PaylukCheckoutButton from "@/components/PaylukCheckoutButton";
 import StudentEscrowPanel from "@/components/StudentEscrowPanel";
+import StudentDisputeForm from "@/components/student/StudentDisputeForm";
 import {
   ESCROW_BADGE_STYLES,
   ESCROW_LABELS,
@@ -45,6 +46,7 @@ type BookingData = {
   releasedBy?: string;
   dispute?: { reason?: string } | null;
   resolution?: { note?: string } | null;
+  disputeSubmissionStatus?: string;
 };
 
 export const dynamic = "force-dynamic";
@@ -80,9 +82,6 @@ export default async function PaymentPage({
   const booking =
     bookingSnapshot.data() as BookingData;
 
-  /*
-   * Ensure the booking belongs to the signed-in student.
-   */
   if (
     !booking.studentEmail ||
     booking.studentEmail.trim().toLowerCase() !==
@@ -101,20 +100,47 @@ export default async function PaymentPage({
     "pending_payment"
   ).toLowerCase();
 
+  const paylukStatus = (
+    booking.paylukStatus || ""
+  )
+    .trim()
+    .toUpperCase();
+
+  const disputeSubmissionStatus = (
+    booking.disputeSubmissionStatus || ""
+  ).toLowerCase();
+
   const escrowStatus = getBookingEscrowStatus(booking);
   const releaseDueAt = toDate(booking.releaseDueAt);
 
-  const isPaid =
-    escrowStatus === "held" || escrowStatus === "released";
+  const isRefunded =
+    escrowStatus === "refunded" ||
+    paymentStatus === "refunded" ||
+    paylukStatus === "REFUNDED";
 
-  const isRefunded = escrowStatus === "refunded";
-
-  const isDisputed = escrowStatus === "disputed";
+  const isDisputed =
+    escrowStatus === "disputed" ||
+    paymentStatus === "disputed" ||
+    bookingStatus === "disputed" ||
+    paylukStatus === "DISPUTED" ||
+    paylukStatus === "INVESTIGATING";
 
   const isResolved =
     escrowStatus === "split" ||
     bookingStatus === "resolved" ||
-    paymentStatus === "partially_refunded";
+    paymentStatus === "partially_refunded" ||
+    ["COMPLETED", "REFUNDED", "SPLIT"].includes(
+      paylukStatus
+    );
+
+  const isPaid =
+    !isRefunded &&
+    (escrowStatus === "held" ||
+      escrowStatus === "released" ||
+      (escrowStatus !== "awaiting_payment" &&
+        ["paid", "completed", "released"].includes(
+          paymentStatus
+        )));
 
   const isPayluk =
     booking.paymentProvider?.toLowerCase() === "payluk" ||
@@ -147,10 +173,21 @@ export default async function PaymentPage({
     Boolean(buyerCustomerId) &&
     Boolean(publicKey);
 
+  const canSubmitDispute =
+    isPayluk &&
+    isPaid &&
+    !isRefunded &&
+    !isDisputed &&
+    !isResolved &&
+    disputeSubmissionStatus !== "submitting" &&
+    disputeSubmissionStatus !== "submitted" &&
+    disputeSubmissionStatus !== "needs_review" &&
+    Boolean(paymentToken) &&
+    Boolean(buyerCustomerId);
+
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 sm:px-6">
       <div className="mx-auto max-w-3xl">
-
         {/* Header */}
         <div className="mb-8">
           {booking.propertyId && (
@@ -181,11 +218,8 @@ export default async function PaymentPage({
           </h2>
 
           <div className="mt-6 space-y-5">
-
             <div className="flex justify-between gap-4">
-              <span className="text-slate-500">
-                Property
-              </span>
+              <span className="text-slate-500">Property</span>
 
               <span className="text-right font-medium text-slate-900">
                 {booking.propertyName || "Property"}
@@ -193,9 +227,7 @@ export default async function PaymentPage({
             </div>
 
             <div className="flex justify-between gap-4">
-              <span className="text-slate-500">
-                Location
-              </span>
+              <span className="text-slate-500">Location</span>
 
               <span className="text-right font-medium text-slate-900">
                 {booking.propertyLocation || "Not provided"}
@@ -203,9 +235,7 @@ export default async function PaymentPage({
             </div>
 
             <div className="flex justify-between gap-4">
-              <span className="text-slate-500">
-                Booking ID
-              </span>
+              <span className="text-slate-500">Booking ID</span>
 
               <span className="break-all text-right font-mono text-sm text-slate-900">
                 {bookingId}
@@ -235,7 +265,6 @@ export default async function PaymentPage({
                 </span>
               </div>
             </div>
-
           </div>
         </section>
 
@@ -264,7 +293,6 @@ export default async function PaymentPage({
 
         {/* Payment Status */}
         <section className="mt-6 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
-
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-600">
               Payment Status
@@ -281,7 +309,9 @@ export default async function PaymentPage({
             bookingId={bookingId}
             escrowStatus={escrowStatus}
             releaseDueAt={
-              releaseDueAt ? releaseDueAt.toISOString() : null
+              releaseDueAt
+                ? releaseDueAt.toISOString()
+                : null
             }
             releaseDueLabel={formatEscrowDate(releaseDueAt)}
             agentName={booking.agentName}
@@ -290,19 +320,20 @@ export default async function PaymentPage({
             releasedBy={booking.releasedBy || null}
           />
 
-          {!isPaid && !isRefunded && !isDisputed && !isResolved && (
-            <p className="mt-4 text-sm leading-6 text-slate-600">
-              Your payment is awaiting confirmation.
-              Complete checkout below and allow time for
-              Payluk verification.
-            </p>
-          )}
-
+          {!isPaid &&
+            !isRefunded &&
+            !isDisputed &&
+            !isResolved && (
+              <p className="mt-4 text-sm leading-6 text-slate-600">
+                Your payment is awaiting confirmation.
+                Complete checkout below and allow time for
+                Payluk verification.
+              </p>
+            )}
         </section>
 
         {/* Payluk Checkout */}
         <section className="mt-6 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
-
           <h2 className="text-lg font-semibold text-slate-900">
             Secure Checkout
           </h2>
@@ -367,8 +398,55 @@ export default async function PaymentPage({
               </p>
             </div>
           )}
-
         </section>
+
+        {/* Dispute Submission */}
+        {canSubmitDispute && (
+          <section className="mt-6">
+            <StudentDisputeForm bookingId={bookingId} />
+          </section>
+        )}
+
+        {disputeSubmissionStatus === "submitting" && (
+          <section className="mt-6 rounded-2xl border border-yellow-200 bg-yellow-50 p-5">
+            <h2 className="font-semibold text-yellow-900">
+              Dispute submission in progress
+            </h2>
+
+            <p className="mt-2 text-sm leading-6 text-yellow-800">
+              Your dispute submission is being processed.
+              Please do not submit another dispute for this booking.
+            </p>
+          </section>
+        )}
+
+        {disputeSubmissionStatus === "submitted" && (
+          <section className="mt-6 rounded-2xl border border-green-200 bg-green-50 p-5">
+            <h2 className="font-semibold text-green-800">
+              Dispute submitted
+            </h2>
+
+            <p className="mt-2 text-sm leading-6 text-green-700">
+              Your dispute has been submitted to Payluk.
+              Your booking is now marked as disputed.
+              Follow up with NSUK Nest support for updates.
+            </p>
+          </section>
+        )}
+
+        {disputeSubmissionStatus === "needs_review" && (
+          <section className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-5">
+            <h2 className="font-semibold text-amber-900">
+              Dispute submission requires verification
+            </h2>
+
+            <p className="mt-2 text-sm leading-6 text-amber-800">
+              We could not safely confirm the result of your
+              previous submission. Please contact NSUK Nest
+              support before attempting another submission.
+            </p>
+          </section>
+        )}
 
         {/* Security Notice */}
         <p className="mt-6 text-center text-xs leading-5 text-slate-500">
@@ -377,7 +455,6 @@ export default async function PaymentPage({
           through the verified Payluk checkout provided by
           NSUK Nest.
         </p>
-
       </div>
     </main>
   );

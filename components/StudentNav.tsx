@@ -1,4 +1,3 @@
-
 "use client"
 
 import { useEffect, useState } from "react"
@@ -10,6 +9,7 @@ import {
   FaSearch,
   FaHeart,
   FaClipboardList,
+  FaComments,
   FaUser,
   FaBars,
   FaTimes,
@@ -41,6 +41,11 @@ const navItems = [
     icon: FaClipboardList,
   },
   {
+    label: "Messages",
+    href: "/dashboard/chat",
+    icon: FaComments,
+  },
+  {
     label: "Profile",
     href: "/dashboard/student/profile",
     icon: FaUser,
@@ -53,6 +58,7 @@ export default function StudentNav() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
+  const [unreadCount, setUnreadCount] = useState(0)
 
   useEffect(() => {
     setMounted(true)
@@ -75,6 +81,51 @@ export default function StudentNav() {
 
   useEffect(() => {
     setMobileOpen(false)
+  }, [pathname])
+
+  // Keep the sidebar unread-message badge updated.
+  useEffect(() => {
+    let active = true
+
+    const refreshUnreadCount = async () => {
+      try {
+        const response = await fetch("/api/chat", {
+          method: "GET",
+          cache: "no-store",
+        })
+
+        if (!response.ok) return
+
+        const data: {
+          conversations?: {
+            unreadCount?: number
+          }[]
+        } = await response.json()
+
+        const totalUnread = (data.conversations ?? []).reduce(
+          (total, conversation) =>
+            total + Math.max(0, Number(conversation.unreadCount) || 0),
+          0
+        )
+
+        if (active) {
+          setUnreadCount(totalUnread)
+        }
+      } catch (error) {
+        console.error("Unable to refresh message notifications:", error)
+      }
+    }
+
+    void refreshUnreadCount()
+
+    const interval = window.setInterval(() => {
+      void refreshUnreadCount()
+    }, 10000)
+
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
   }, [pathname])
 
   const isCollapsed = mounted && collapsed
@@ -187,8 +238,15 @@ export default function StudentNav() {
               <Link
                 key={item.href}
                 href={item.href}
-                title={isCollapsed ? item.label : undefined}
-                className={`flex h-12 items-center rounded-xl transition-colors ${
+                title={
+                  isCollapsed
+                    ? item.label +
+                      (item.href === "/dashboard/chat" && unreadCount > 0
+                        ? ` (${unreadCount} unread)`
+                        : "")
+                    : undefined
+                }
+                className={`relative flex h-12 items-center rounded-xl transition-colors ${
                   isCollapsed
                     ? "justify-center px-0"
                     : "gap-3 px-4"
@@ -203,6 +261,19 @@ export default function StudentNav() {
                 {!isCollapsed && (
                   <span className="whitespace-nowrap text-sm">
                     {item.label}
+                  </span>
+                )}
+
+                {item.href === "/dashboard/chat" && unreadCount > 0 && (
+                  <span
+                    aria-label={`${unreadCount} unread messages`}
+                    className={`flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm ${
+                      isCollapsed
+                        ? "absolute -right-1 -top-1"
+                        : "ml-auto"
+                    }`}
+                  >
+                    {unreadCount > 99 ? "99+" : unreadCount}
                   </span>
                 )}
               </Link>
@@ -247,4 +318,3 @@ export default function StudentNav() {
     </>
   )
 }
-
